@@ -6,8 +6,8 @@
 
 - 冷启动后 **HDMI 外屏和内置 LVDS 屏同时黑屏**；
 - 机器实际已经 **Kernel panic 死机**（约开机 8～15 秒），网络、SSH 都不通；
-- 换另一块便携屏正常；开机后再插这块屏也不会出画面；
 - 拔掉 HDMI 冷启动，机器一切正常。
+  
 
 ## 原因（已用源码和开机日志确认）
 
@@ -16,7 +16,7 @@
 2. 开机时 DRM 对所有 connector 做一次原子提交，HDMI 这一路失败导致整个提交失败，**连内置 LVDS 屏也不亮**，并每秒重试。
 3. 随后 wireplumber 关闭 HDMI 音频时，`dw_hdmi_qp_audio_disable()` 仍去读已经不可访问的 HDMI 寄存器，触发 **SError → Kernel panic**。
 4. 该 EDID 还有畸形点：Feature 字节声明“不支持 RGB 4:4:4”，并声称 10/12bit deep color。
-5. 实测这块屏的 HDMI 输入**只接受 1080p/720p 级别的标准时序**，EDID 里的 3200x2000、2560x1440 都是从 eDP 规格抄来的假时序（Windows 上看到的 3200x2000 是桌面分辨率被 GPU 缩放后按 1080p 信号输出，或走的是 USB-C/DP）。
+5. 实测这块屏的 HDMI 输入**只接受 1080p/720p 级别的标准时序**，猜测EDID 里的 3200x2000、2560x1440 都是从 eDP 规格抄来的假时序。
 
 ## 补丁做了什么
 
@@ -33,8 +33,6 @@
 - Armbian 26.11.10 / 内核 7.3.x-edge-rockchip64（Really TVI2340R 等同款镜像）；
 - 内核开启 `CONFIG_DRM_LOAD_EDID_FIRMWARE=y`（本镜像已开启）；
 - u-boot 使用 `/boot/armbianEnv.txt` 传参（Armbian 默认）。
-
-> 注意：如果机器的根文件系统和 u-boot 读取的 `/boot` 不在同一块盘（例如 eMMC 与 M.2 SATA 是两块 UUID 相同的克隆盘），请确认编辑的是 u-boot 实际读取的那个 `/boot/armbianEnv.txt`。
 
 ## 安装
 
@@ -70,7 +68,7 @@ dmesg | grep -iE "Failed to configure phy|SError"   # 应为 0 条
 
 - **EDID 覆盖认端口不认屏**：任何显示器插到该 HDMI 口都只会看到这份 EDID 的模式（上限 1080p）。如果还要接 4K 显示器，请改用 `--boot-only`（只保证开机不 panic，不限制分辨率）。
 - 这块屏的 HDMI 输入上限就是 1080p，**原生 3200x2000 在 HDMI 上无法实现**；若屏和主机都支持，可改用 USB-C/DP 连接。
-- `--boot-only` 模式下设置里仍会列出 3200x2000/90Hz，选中会黑屏（但不会再 panic）。
+- `--boot-only` 模式下设置里仍会列出 3200x2000/60Hz，选中会黑屏（但不会再 panic）。
 
 ## 卸载 / 回滚
 
@@ -90,11 +88,11 @@ LICENSE                       MIT
 VERSION                       版本号
 ```
 
-## 长期方案建议（给维护者）
+## 长期方案建议
 
 本补丁是配置级规避。内核层面更彻底的两处修改：
 
 1. `dw_hdmi_qp` 增加 `mode_valid`，拒绝 TMDS character rate > 600MHz 的模式 —— 这类畸形 EDID 屏会自动降级到可用模式，无需给所有屏强制一份 EDID；
 2. 给 `dw_hdmi_qp_audio_disable()` 增加“未 configure 时直接返回”的保护 —— 显示配置失败不应触发 SError 打死整机。
 
-在完成内核修复前，建议所有出货镜像都带 `video=<HDMI>:1920x1080@60` 这条兜底参数。
+在完成内核修复前，用 `video=<HDMI>:1920x1080@60` 这条兜底参数。
