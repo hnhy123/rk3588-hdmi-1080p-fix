@@ -1,0 +1,55 @@
+Really RK3588 HDMI 便携屏问题 —— 关键证据
+==========================================
+
+1) 冷启动 panic（串口原始日志，节选）
+--------------------------------------
+[    2.243579] rockchip-hdptx-phy fed70000.phy: invalid hdmi params for phy configure
+[    2.243587] dwhdmiqp-rockchip fdea0000.hdmi: Failed to configure phy: -22
+（此后每秒重试，全部 -22；DRM 原子提交失败，LVDS 内置屏一并黑屏）
+
+[    8.468874] SError Interrupt on CPU6, code 0x00000000be000011 -- SError
+[    8.468892] pc : regmap_mmio_read32le+0x1c/0x40
+[    8.486883] dw_hdmi_qp_bridge_clear_audio_infoframe+0x38/0x50
+[    8.487392]  drm_bridge_connector_clear_audio_infoframe+0x28/0x48
+[    8.488879]  dw_hdmi_qp_audio_disable+0x24/0xc0
+[    8.490217]  hdmi_codec_shutdown+0x60/0x90
+[    8.468928] Kernel panic - not syncing: Asynchronous SError Interrupt
+
+u-boot 阶段没有任何 HDMI/显示初始化（`Starting kernel ...` 之前无相关日志，
+bootlogo=false），因此问题不在 u-boot，而在内核。
+
+2) 该屏 EDID 解析（256 字节，两个 block 校验和均正确）
+------------------------------------------------------
+mfg RTK, week/year 51/2025, EDID 1.3
+feature 0xEE: RGB444=0 YCbCr444=1 YCbCr422=1 preferred_timing=1
+DTD1 (preferred) 3200x2000 pclk=629.00MHz ht=3360 vt=2080 f=90.001Hz
+DTD2             3200x2000 pclk=419.32MHz ht=3360 vt=2080 f=59.999Hz
+CEA VICs: 4 (720p60), 68 (720p50), 75 (1080p50), 76 (1080p60)
+VSDB: OUI 000C03, 声称 deep color(30/36bit)、max TMDS 750MHz
+HF-VSDB: OUI C45DD8, Max_TMDS=750MHz, SCDC_Present=1, 无 FRL 字段
+
+3) 内核上限
+------------
+drivers/phy/rockchip/phy-rockchip-samsung-hdptx.c
+  #define HDMI20_MAX_RATE 600000000
+  rk_hdptx_phy_verify_hdmi_config():
+      if (!hdmi_in->tmds_char_rate || hdmi_in->tmds_char_rate > HDMI20_MAX_RATE)
+              return -EINVAL;
+
+4) 实际输出验证（DRM debugfs）
+-------------------------------
+3200x2000@60: output_format=RGB output_bpc=8 tmds_char_rate=419320000
+3200x2000@30: output_format=RGB output_bpc=8 tmds_char_rate=209660000
+2560x1440@60: output_format=RGB output_bpc=8 tmds_char_rate=241500000
+以上三种屏均“无信号”；只有 1920x1080@60 (148500000) 正常显示。
+
+SCDC（i2ctransfer 读 0x54）：
+419MHz 时 0x20=0x03（TMDS ratio 1/40 + scrambling 使能）、0x21=0x01，
+说明加扰与链路本身正常，屏的 scaler 不接受这些输入时序。
+DVI 模式（删掉 HDMI VSDB，驱动日志 mode=DVI）同样不接受。
+
+5) 修复后
+----------
+冷启动 root=PARTUUID（SATA）、0 次 PHY 失败、0 次 SError/panic；
+HDMI-A-1 connected/enabled，RGB 8bit，148.5MHz，1920x1080@60；
+EDID 覆盖生效，模式表不含 3200x2000/90Hz。
